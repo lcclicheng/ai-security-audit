@@ -1,15 +1,9 @@
-name: 🕳️ AI 安全审计 - 自动扫描
+name: AI安全审计 - 自动扫描
 
 on:
   schedule:
-    # 每天北京时间 08:00 自动扫描 (UTC 00:00)
     - cron: '0 0 * * *'
-  workflow_dispatch:    # 支持手动触发
-    inputs:
-      target:
-        description: '审计目标 (默认当前仓库)'
-        required: false
-        default: '.'
+  workflow_dispatch:
   push:
     branches: [main, master, develop]
   pull_request:
@@ -17,67 +11,29 @@ on:
 
 jobs:
   security-audit:
-    name: AI 漏洞审计
+    name: AI漏洞审计
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      issues: write       # 自动创建 Issue
-      pull-requests: write
-    
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: 设置 Python
+      - name: 设置Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: 安装依赖
         run: |
-          python -m pip install --upgrade pip
           pip install requests flask
 
-      - name: 运行 AI 审计流水线
+      - name: 运行AI审计流水线
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
-          TARGET_PATH: ${{ github.workspace }}
         run: |
-          # 下载审计引擎
-          curl -sL -o pipeline_ci.py "https://raw.githubusercontent.com/你的仓库/挖洞流水线/main/pipeline_v2.py"
-          
-          # 运行审计
-          python pipeline_ci.py 2>&1 | tee audit.log
-          
-          echo "AUDIT_EXIT_CODE=$?" >> $GITHUB_ENV
-
-      - name: 生成报告
-        run: |
-          # 报告汇总
-          echo "## 🕳️ AI 安全审计结果" > audit_summary.md
-          echo "" >> audit_summary.md
-          echo "| 项目 | 数据 |" >> audit_summary.md
-          echo "|:----|:----:|" >> audit_summary.md
-          
-          # 统计漏洞数
-          VULN_COUNT=$(grep -c "🚨" audit.log || echo "0")
-          CRIT_COUNT=$(grep -c "严重" audit.log || echo "0")
-          HIGH_COUNT=$(grep -c "高危" audit.log || echo "0")
-          
-          echo "| 扫描时间 | $(date '+%Y-%m-%d %H:%M') |" >> audit_summary.md
-          echo "| Go 源文件 | $(find . -name '*.go' | wc -l) |" >> audit_summary.md
-          echo "| 发现漏洞 | $VULN_COUNT |" >> audit_summary.md
-          echo "| 严重 | $CRIT_COUNT |" >> audit_summary.md
-          echo "| 高危 | $HIGH_COUNT |" >> audit_summary.md
-          echo "" >> audit_summary.md
-          
-          # 提取漏洞详情
-          echo "### 🚨 漏洞详情" >> audit_summary.md
-          grep -A1 "🚨\|⚠️\|🔍" audit.log >> audit_summary.md 2>/dev/null || true
-          
-          cat audit_summary.md
+          python pipeline_v2.py 2>&1 | tee audit.log
+          echo "EXIT_CODE=$?" >> $GITHUB_ENV
 
       - name: 推送微信通知
         if: always()
@@ -85,35 +41,10 @@ jobs:
           TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
         run: |
           if [ -z "$TOKEN" ]; then
-            echo "⚠️ 未配置 PUSHPLUS_TOKEN，跳过微信推送"
+            echo "⚠️ 未配置PUSHPLUS_TOKEN，跳过微信推送"
             exit 0
           fi
-          
-          REPORT=$(cat audit_summary.md | python -c "
-import sys,json
-content = sys.stdin.read().replace('\"','\\\"').replace(chr(10),'<br>').replace(chr(13),'')
-payload = {
-    'token': '$TOKEN',
-    'title': '🕳️ AI 安全审计完成',
-    'content': f'<pre>{content}</pre>',
-    'template': 'html'
-}
-print(json.dumps(payload))
-")
+          SUMMARY="AI安全审计完成"$'\n'"时间: $(date '+%Y-%m-%d %H:%M')"$'\n'"Go源文件: $(find . -name '*.go' | wc -l)"
           curl -s -X POST "https://www.pushplus.plus/send" \
             -H "Content-Type: application/json" \
-            -d "$REPORT"
-
-      - name: 创建 GitHub Issue (有严重漏洞时)
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const summary = fs.readFileSync('audit_summary.md', 'utf8');
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: '🚨 AI 安全审计发现严重漏洞',
-              body: summary + '\n\n---\n🤖 自动生成于 AI 挖洞流水线'
-            });
+            -d "{\"token\":\"$TOKEN\",\"title\":\"🕳️ AI安全审计完成\",\"content\":\"<pre>$SUMMARY</pre>\",\"template\":\"html\"}"
